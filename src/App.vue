@@ -1,34 +1,48 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { exportRecordAsImage } from "./services/export";
 import { LocalRecordRepository } from "./services/storage";
-import { ApiTranslatorService, createEmptyConversion } from "./services/translator";
+import {
+  ApiTranslatorService,
+  LocalPrototypeTranslator,
+  createEmptyConversion,
+} from "./services/translator";
 import type { BrailleConversion, MatchStatus, RecordDraft, SavedRecord } from "./types";
 
+const NEW_COLLECTION_OPTION = "__new_collection__";
 const repository = new LocalRecordRepository();
-const translator = new ApiTranslatorService(import.meta.env.VITE_TRANSLATOR_API_URL ?? "/api");
+const translatorApiUrl = import.meta.env.VITE_TRANSLATOR_API_URL || "/api";
+const translator = import.meta.env.VITE_USE_LOCAL_TRANSLATOR === "true"
+  ? new LocalPrototypeTranslator()
+  : new ApiTranslatorService(translatorApiUrl);
 
 const inputText = ref("");
 const collection = ref("");
+const selectedCollectionOption = ref("");
 const filterCollection = ref("all");
 const matchStatus = ref<MatchStatus>("unset");
 const photoDataUrl = ref<string | null>(null);
 const photoName = ref<string | null>(null);
 const records = ref<SavedRecord[]>([]);
+const selectedRecord = ref<SavedRecord | null>(null);
 const isSaving = ref(false);
+const isExportingSaved = ref(false);
 const isTranslating = ref(false);
-const statusMessage = ref("Type text to generate an official UEB 2024 Grade 2 result.");
+const statusMessage = ref("Type text, then click Convert to fetch the Grade 2 result.");
 const errorMessage = ref("");
 const conversion = ref<BrailleConversion>(createEmptyConversion());
+const convertedText = ref("");
 let translationRequestId = 0;
 
-const collectionOptions = computed(() => {
+const savedCollectionOptions = computed(() => {
   const names = new Set<string>();
   records.value.forEach((record) => names.add(record.collection ?? "Uncategorized"));
-  if (collection.value.trim()) {
-    names.add(collection.value.trim());
-  }
-  return ["all", ...Array.from(names).sort((left, right) => left.localeCompare(right))];
+  names.delete("Uncategorized");
+  return Array.from(names).sort((left, right) => left.localeCompare(right));
+});
+
+const collectionOptions = computed(() => {
+  return ["all", "Uncategorized", ...savedCollectionOptions.value];
 });
 
 const filteredRecords = computed(() => {
@@ -40,6 +54,12 @@ const filteredRecords = computed(() => {
     (record) => (record.collection ?? "Uncategorized") === filterCollection.value,
   );
 });
+
+const hasInputText = computed(() => Boolean(inputText.value.trim()));
+const hasConvertedCurrentText = computed(
+  () => Boolean(conversion.value.grade2Braille) && convertedText.value === inputText.value.trim(),
+);
+const isConvertDisabled = computed(() => !hasInputText.value || isTranslating.value);
 
 function buildDraft(): RecordDraft {
   return {
@@ -65,6 +85,29 @@ function clearPhoto() {
   photoName.value = null;
 }
 
+function syncCollectionSelection(collectionName: string | null) {
+  const normalized = collectionName?.trim() ?? "";
+  if (!normalized) {
+    selectedCollectionOption.value = "";
+    return;
+  }
+
+  selectedCollectionOption.value = savedCollectionOptions.value.includes(normalized)
+    ? normalized
+    : NEW_COLLECTION_OPTION;
+}
+
+function handleCollectionSelectionChange() {
+  if (selectedCollectionOption.value === NEW_COLLECTION_OPTION) {
+    if (savedCollectionOptions.value.includes(collection.value.trim())) {
+      collection.value = "";
+    }
+    return;
+  }
+
+  collection.value = selectedCollectionOption.value;
+}
+
 async function handlePhotoChange(event: Event) {
   const target = event.target as HTMLInputElement;
   const file = target.files?.[0];
@@ -87,8 +130,10 @@ async function translateInput(text: string) {
 
   if (!normalized) {
     conversion.value = createEmptyConversion();
+    convertedText.value = "";
     errorMessage.value = "";
     isTranslating.value = false;
+    statusMessage.value = "Type text, then click Convert to fetch the Grade 2 result.";
     return;
   }
 
@@ -102,12 +147,15 @@ async function translateInput(text: string) {
     }
 
     conversion.value = translated;
+    convertedText.value = normalized;
+    statusMessage.value = "Grade 2 result loaded from the translation API.";
   } catch (error) {
     if (requestId !== translationRequestId) {
       return;
     }
 
     conversion.value = createEmptyConversion();
+    convertedText.value = "";
     errorMessage.value =
       error instanceof Error ? error.message : "Could not fetch the official Grade 2 translation.";
   } finally {
@@ -117,6 +165,20 @@ async function translateInput(text: string) {
   }
 }
 
+function handleInputChange() {
+  translationRequestId += 1;
+  conversion.value = createEmptyConversion();
+  convertedText.value = "";
+  errorMessage.value = "";
+  statusMessage.value = hasInputText.value
+    ? "Click Convert to fetch the Grade 2 result."
+    : "Type text, then click Convert to fetch the Grade 2 result.";
+}
+
+async function convertCurrentText() {
+  await translateInput(inputText.value);
+}
+
 async function saveRecord() {
   const text = inputText.value.trim();
   if (!text) {
@@ -124,8 +186,8 @@ async function saveRecord() {
     return;
   }
 
-  if (!conversion.value.grade2Braille || errorMessage.value) {
-    errorMessage.value = "Resolve translation before saving.";
+  if (!hasConvertedCurrentText.value || errorMessage.value) {
+    errorMessage.value = "Click Convert before saving this record.";
     return;
   }
 
@@ -135,6 +197,7 @@ async function saveRecord() {
   try {
     await repository.saveRecord(buildDraft());
     await loadRecords();
+    syncCollectionSelection(collection.value);
     statusMessage.value = "Saved locally on this device with official translator metadata.";
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : "Could not save this record.";
@@ -150,8 +213,8 @@ async function exportCurrentRecord() {
     return;
   }
 
-  if (!conversion.value.grade2Braille || errorMessage.value) {
-    errorMessage.value = "Resolve translation before exporting.";
+  if (!hasConvertedCurrentText.value || errorMessage.value) {
+    errorMessage.value = "Click Convert before exporting this record.";
     return;
   }
 
@@ -165,8 +228,54 @@ async function exportCurrentRecord() {
   }
 }
 
+function openSavedRecord(record: SavedRecord) {
+  selectedRecord.value = record;
+}
+
+function closeSavedRecord() {
+  selectedRecord.value = null;
+}
+
+function loadSavedRecordIntoEditor(record: SavedRecord) {
+  inputText.value = record.text;
+  collection.value = record.collection ?? "";
+  syncCollectionSelection(record.collection);
+  matchStatus.value = record.matchStatus;
+  photoDataUrl.value = record.photoDataUrl;
+  photoName.value = record.photoName;
+  conversion.value = {
+    grade1Braille: record.grade1Braille,
+    grade2Braille: record.grade2Braille,
+    notes: [],
+    translationStandard: record.translationStandard,
+    translatorVersion: record.translatorVersion,
+    translationMode: record.translationMode,
+  };
+  convertedText.value = record.text.trim();
+  errorMessage.value = "";
+  statusMessage.value = "Loaded the saved record into the editor.";
+  closeSavedRecord();
+}
+
+async function exportSavedRecord(record: SavedRecord) {
+  isExportingSaved.value = true;
+  errorMessage.value = "";
+
+  try {
+    await exportRecordAsImage(record);
+    statusMessage.value = "Exported the saved record as an image.";
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : "Could not export this saved record.";
+  } finally {
+    isExportingSaved.value = false;
+  }
+}
+
 async function deleteRecord(id: string) {
   await repository.deleteRecord(id);
+  if (selectedRecord.value?.id === id) {
+    closeSavedRecord();
+  }
   await loadRecords();
   statusMessage.value = "Deleted the saved record.";
 }
@@ -174,24 +283,16 @@ async function deleteRecord(id: string) {
 onMounted(() => {
   void loadRecords();
 });
-
-watch(
-  inputText,
-  (value) => {
-    void translateInput(value);
-  },
-  { immediate: true },
-);
 </script>
 
 <template>
   <main class="app-shell">
     <section class="hero-panel">
       <div class="hero-copy">
-        <p class="eyebrow">Braille Inspection Workspace</p>
-        <h1>Grade 2 first. Grade 1 underneath for reference.</h1>
+        <p class="eyebrow">UEB 2024 Standard</p>
+        <h1>Braille Code Converter</h1>
         <p class="hero-text">
-          Type text, fetch the official UEB 2024 Grade 2 result, optionally attach a photo, then save locally or export a report image.
+          Convert text into standards-based Grade 2 braille, keep Grade 1 as a reference, then save or export the inspection result.
         </p>
       </div>
     </section>
@@ -204,8 +305,23 @@ watch(
             v-model="inputText"
             rows="4"
             placeholder="Type the text you want to convert into official UEB 2024 Grade 2 braille."
+            @input="handleInputChange"
           />
         </label>
+
+        <div class="convert-row">
+          <button
+            type="button"
+            class="action convert-action"
+            :disabled="isConvertDisabled"
+            @click="convertCurrentText"
+          >
+            {{ isTranslating ? "Converting..." : "Convert" }}
+          </button>
+          <p class="inline-status">
+            {{ hasConvertedCurrentText ? "Ready to save or export." : "No record is saved until Save Locally is clicked." }}
+          </p>
+        </div>
 
         <div class="result-grid">
           <section class="result-card primary">
@@ -239,7 +355,18 @@ watch(
         <div class="detail-grid">
           <label class="field">
             <span>Collection</span>
-            <input v-model="collection" type="text" placeholder="Optional collection name" />
+            <select v-model="selectedCollectionOption" @change="handleCollectionSelectionChange">
+              <option value="">Uncategorized</option>
+              <option v-for="option in savedCollectionOptions" :key="option" :value="option">
+                {{ option }}
+              </option>
+              <option :value="NEW_COLLECTION_OPTION">New collection...</option>
+            </select>
+          </label>
+
+          <label v-if="selectedCollectionOption === NEW_COLLECTION_OPTION" class="field">
+            <span>New collection name</span>
+            <input v-model="collection" type="text" placeholder="Enter a new collection name" />
           </label>
 
           <fieldset class="match-group">
@@ -287,10 +414,10 @@ watch(
         </div>
 
         <div class="action-row">
-          <button type="button" class="action primary-action" :disabled="isSaving || isTranslating" @click="saveRecord">
+          <button type="button" class="action primary-action" :disabled="isSaving || isTranslating || !hasConvertedCurrentText" @click="saveRecord">
             {{ isSaving ? "Saving..." : "Save Locally" }}
           </button>
-          <button type="button" class="action secondary-action" :disabled="isTranslating" @click="exportCurrentRecord">
+          <button type="button" class="action secondary-action" :disabled="isTranslating || !hasConvertedCurrentText" @click="exportCurrentRecord">
             Export Image
           </button>
         </div>
@@ -316,7 +443,15 @@ watch(
         </div>
 
         <div v-if="filteredRecords.length" class="record-list">
-          <article v-for="record in filteredRecords" :key="record.id" class="saved-card">
+          <article
+            v-for="record in filteredRecords"
+            :key="record.id"
+            class="saved-card"
+            role="button"
+            tabindex="0"
+            @click="openSavedRecord(record)"
+            @keydown.enter="openSavedRecord(record)"
+          >
             <div class="saved-card-top">
               <div>
                 <p class="saved-text">{{ record.text }}</p>
@@ -335,12 +470,77 @@ watch(
             <p class="saved-braille subtle">{{ record.grade1Braille }}</p>
             <img v-if="record.photoDataUrl" class="saved-image" :src="record.photoDataUrl" alt="Saved inspection photo" />
             <div class="saved-actions">
-              <button type="button" class="text-button danger" @click="deleteRecord(record.id)">Delete</button>
+              <button type="button" class="text-button" @click.stop="openSavedRecord(record)">Open</button>
+              <button type="button" class="text-button danger" @click.stop="deleteRecord(record.id)">Delete</button>
             </div>
           </article>
         </div>
         <p v-else class="empty-state">Nothing saved yet. Type text, review the Grade 2 result, and save only when you want to keep it.</p>
       </article>
     </section>
+
+    <div v-if="selectedRecord" class="modal-backdrop" @click.self="closeSavedRecord">
+      <section class="record-modal" role="dialog" aria-modal="true" aria-labelledby="saved-record-title">
+        <header class="modal-header">
+          <div>
+            <p class="eyebrow">{{ selectedRecord.collection ?? "Uncategorized" }}</p>
+            <h2 id="saved-record-title">Saved Conversion</h2>
+            <p class="saved-meta">{{ new Date(selectedRecord.createdAt).toLocaleString() }}</p>
+          </div>
+          <button type="button" class="icon-button" aria-label="Close saved record" @click="closeSavedRecord">×</button>
+        </header>
+
+        <div class="modal-body">
+          <section class="modal-section">
+            <p class="saved-label">Source Text</p>
+            <p class="modal-source">{{ selectedRecord.text }}</p>
+          </section>
+
+          <section class="modal-section primary">
+            <div class="modal-section-header">
+              <p class="saved-label">Grade 2 Braille</p>
+              <span class="status-pill" :class="selectedRecord.matchStatus">
+                {{ selectedRecord.matchStatus.replace("_", " ") }}
+              </span>
+            </div>
+            <p class="braille">{{ selectedRecord.grade2Braille }}</p>
+          </section>
+
+          <section class="modal-section">
+            <p class="saved-label">Grade 1 Reference</p>
+            <p class="braille secondary">{{ selectedRecord.grade1Braille }}</p>
+          </section>
+
+          <section class="modal-section">
+            <p class="saved-label">Translator</p>
+            <p class="saved-meta">
+              {{ selectedRecord.translationStandard }}
+              <span v-if="selectedRecord.translatorVersion">· {{ selectedRecord.translatorVersion }}</span>
+            </p>
+          </section>
+
+          <img
+            v-if="selectedRecord.photoDataUrl"
+            class="modal-image"
+            :src="selectedRecord.photoDataUrl"
+            alt="Saved inspection photo"
+          />
+        </div>
+
+        <footer class="modal-actions">
+          <button type="button" class="action secondary-action" @click="loadSavedRecordIntoEditor(selectedRecord)">
+            Load in Editor
+          </button>
+          <button
+            type="button"
+            class="action primary-action"
+            :disabled="isExportingSaved"
+            @click="exportSavedRecord(selectedRecord)"
+          >
+            {{ isExportingSaved ? "Exporting..." : "Export Image" }}
+          </button>
+        </footer>
+      </section>
+    </div>
   </main>
 </template>

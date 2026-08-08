@@ -6,16 +6,22 @@ Vue + TypeScript web app for Braille inspection workflows.
 
 ```bash
 pnpm install
-pnpm dev
+pnpm run dev
 pnpm test
 pnpm build
 ```
+
+This project expects Node.js 22.13.0 or newer.
 
 ## Runtime
 
 - Local dev server: `http://127.0.0.1:4173`
 - Production build output: `dist/`
-- Backend API base URL in production: `VITE_TRANSLATOR_API_URL`
+- Translator API base URL: `VITE_TRANSLATOR_API_URL` (defaults to `/api`)
+- Vite dev proxy target: `VITE_TRANSLATOR_PROXY_TARGET` (defaults to `http://127.0.0.1:8787`)
+- Local prototype fallback: set `VITE_USE_LOCAL_TRANSLATOR=true` only when intentionally testing without the backend
+
+For official Grade 2 conversion, run the backend first, then start this frontend. If the backend is not running, Vite may return `503` for `/api/translate`.
 
 ## Deployment
 
