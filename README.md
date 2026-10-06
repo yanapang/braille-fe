@@ -30,6 +30,18 @@ Recommended AWS deployment:
 - upload `dist/` to S3
 - serve with CloudFront
 
+The production workflow uses GitHub OIDC instead of long-lived AWS access
+keys. Configure these GitHub Actions repository variables after Terraform has
+created the infrastructure:
+
+- `AWS_REGION`
+- `AWS_DEPLOY_ROLE_ARN`
+- `AWS_S3_BUCKET`
+- `AWS_CLOUDFRONT_DISTRIBUTION_ID`
+
+Production uses the same-origin `/api` path. CloudFront routes that path to API
+Gateway, while all other requests use the private S3 origin.
+
 ## Docker
 
 Build image from this directory:
