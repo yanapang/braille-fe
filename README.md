@@ -1,6 +1,25 @@
 # Braille Inspector Frontend
 
-Vue + TypeScript web app for Braille inspection workflows.
+Web app for Braille inspection work. Type English text, get Grade 2 Braille (UEB), mark the inspection status, and keep a local history that can be exported as an image.
+
+- Live: https://braille.aaconsultant.org
+- Backend: https://github.com/yanapang/braille-be
+
+## What it does
+
+- Converts English text to Grade 2 Braille through the backend API, with a Grade 1 result for reference
+- Records the inspection status and keeps the history in the browser (IndexedDB), so it needs no account
+- Exports a result as an image
+- Laid out for mobile use, following the flow agreed with a Braille inspector
+
+## Architecture
+
+```text
+Browser -> CloudFront -+-> private S3 (this app)
+                       +-> /api -> API Gateway -> Lambda (braille-be)
+```
+
+The infrastructure is created with Terraform, and deployment uses GitHub Actions with OIDC instead of long-lived AWS keys.
 
 ## Commands
 
